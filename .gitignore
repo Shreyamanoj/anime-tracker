@@ -4,3 +4,4 @@ __pycache__/
 charts/
 *_export.*
 myexport.*
+.DS_Store
