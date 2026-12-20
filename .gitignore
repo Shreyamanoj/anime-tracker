@@ -1,0 +1,6 @@
+__pycache__/
+.pytest_cache/
+*.db
+charts/
+*_export.*
+myexport.*
