@@ -58,6 +58,8 @@ def recommend(watchlist, candidates, count=5):
         key = normalize_key(show.title)
         if key in seen_titles or (show.mal_id and show.mal_id in seen_ids):
             continue
+        if show.score is None:  # no score yet, so skip it
+            continue
         score = score_candidate(show, preferences)
         if score > 0 and (key not in picks or score > picks[key][1]):
             picks[key] = (show, score)

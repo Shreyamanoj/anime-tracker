@@ -314,7 +314,7 @@ def show_recommendations(db):
     print(LINE)
     print("Top picks for you:")
     for number, (show, score) in enumerate(picks, start=1):
-        print(f"  {number}. {show.title} ({show.kind}, MAL score {show.score or '?'})")
+        print(f"  {number}. {show.title} ({show.kind}, score {show.score or '?'}/10)")
         print(f"     match score {score:.2f} | because you rate: "
               f"{recommender.explain(show, preferences)}")
     print(LINE)
