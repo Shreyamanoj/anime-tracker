@@ -29,7 +29,7 @@ The tests never use the internet. They feed in fake API data and fake web pages.
 | `models.py` | `Show` → `Anime` → `Series` / `Movie` classes | 4, 7 |
 | `utils.py` | Regular expressions to parse and validate input | 8 |
 | `database.py` | SQLite tables and INSERT/SELECT/UPDATE/DELETE/JOIN | 11 |
-| `api.py` | Jikan API (requests + JSON) and the MyAnimeList seasonal scraper (BeautifulSoup) | 12, 13 |
+| `api.py` | AniList API (requests + JSON; switched from Jikan after Jikan went offline) and the MyAnimeList seasonal scraper (BeautifulSoup) | 12, 13 |
 | `analysis.py` | pandas stats and matplotlib charts | 10 |
 | `recommender.py` | Recommendation logic (dicts, sets, tuples, comprehensions, `sorted(key=)`) | 5-6 |
 | `fileio.py` | Import titles from a text file; export to CSV and text | 1-2 |
@@ -40,7 +40,7 @@ Module 9 (Git and modules): the code is split into the modules above and kept in
 
 ## Menu options
 
-1. Search and add a show (Jikan API)
+1. Search and add a show (AniList API)
 2. Add a show by hand (works without internet)
 3. Update a show's status, rating or episode progress
 4. Remove a show
@@ -50,7 +50,7 @@ Module 9 (Git and modules): the code is split into the modules above and kept in
 8. Save charts to the `charts/` folder
 9. Import titles from a text file (one per line, like `Attack on Titan (2013)`)
 10. Export the watchlist to CSV and to a text file you can import again
-11. Browse this season's anime (scraped from MyAnimeList, with Jikan as a backup)
+11. Browse this season's anime (scraped from MyAnimeList, with AniList as a backup)
 
 ## How recommendations work
 

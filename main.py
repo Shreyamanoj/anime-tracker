@@ -361,7 +361,7 @@ def import_titles(db):
                 break
             continue
         finally:
-            time.sleep(api.JIKAN_DELAY)
+            time.sleep(api.API_DELAY)
         if not results:
             print(f"  ! Not found: {title}")
             failed.append(title)
@@ -399,7 +399,7 @@ def browse_season(db):
         shows = api.scrape_seasonal()
     except api.APIError as err:
         print(f"  ! Scraping failed: {err}")
-        print("  Trying the Jikan API instead...")
+        print("  Trying the AniList API instead...")
         try:
             shows = api.fetch_current_season()
         except api.APIError as err2:

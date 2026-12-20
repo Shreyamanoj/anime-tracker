@@ -9,19 +9,24 @@ import requests
 import api
 from models import Movie, Series
 
-FAKE_JIKAN_ITEM = {
-    "mal_id": 16498,
-    "title": "Shingeki no Kyojin",
-    "title_english": "Attack on Titan",
-    "type": "TV",
+FAKE_ANILIST_ITEM = {
+    "id": 16498,
+    "idMal": 16498,
+    "title": {"romaji": "Shingeki no Kyojin", "english": "Attack on Titan"},
+    "format": "TV",
     "episodes": 25,
-    "score": 8.55,
-    "duration": "24 min per ep",
-    "season": "spring",
-    "year": 2013,
-    "genres": [{"name": "Action"}, {"name": "Drama"}],
-    "studios": [{"name": "Wit Studio"}],
+    "averageScore": 85,
+    "duration": 24,
+    "season": "SPRING",
+    "seasonYear": 2013,
+    "genres": ["Action", "Drama"],
+    "studios": {"nodes": [{"name": "Wit Studio"}]},
 }
+
+
+def anilist_reply(items):
+    """What AniList sends back: {"data": {"Page": {"media": [...]}}}."""
+    return {"data": {"Page": {"media": items}}}
 
 FAKE_SEASON_HTML = """
 <html><head><title>Fall 2023 Anime - MyAnimeList.net</title></head><body>
@@ -62,19 +67,21 @@ class FakeResponse:
 
 
 def test_anime_from_json():
-    show = api.anime_from_json(FAKE_JIKAN_ITEM)
+    show = api.anime_from_json(FAKE_ANILIST_ITEM)
     assert isinstance(show, Series)
     assert show.title == "Attack on Titan"
     assert show.genres == ["Action", "Drama"]
     assert (show.studio, show.minutes, show.season, show.year) == ("Wit Studio", 24, "Spring", 2013)
+    assert show.score == 8.5          # 85 out of 100 becomes 8.5 out of 10
 
 
 def test_anime_from_json_movie_and_missing_fields():
-    item = {"title": "A Movie", "type": "Movie", "duration": "1 hr 47 min",
-            "aired": {"from": "2016-08-26T00:00:00+00:00"}}
+    item = {"title": {"romaji": "Kimi no Na wa.", "english": None}, "format": "MOVIE",
+            "duration": 107, "seasonYear": 2016, "studios": {"nodes": []}}
     show = api.anime_from_json(item)
     assert isinstance(show, Movie)
-    assert (show.minutes, show.year, show.studio) == (107, 2016, "Unknown")
+    assert show.title == "Kimi no Na wa"
+    assert (show.minutes, show.year, show.studio, show.score) == (107, 2016, "Unknown", None)
 
 
 def test_parse_seasonal_page():
@@ -90,21 +97,21 @@ def test_parse_seasonal_page():
 
 
 def test_search_anime_success(monkeypatch):
-    monkeypatch.setattr(api.requests, "get",
-                        lambda *a, **k: FakeResponse(data={"data": [FAKE_JIKAN_ITEM]}))
+    monkeypatch.setattr(api.requests, "request",
+                        lambda *a, **k: FakeResponse(data=anilist_reply([FAKE_ANILIST_ITEM])))
     results = api.search_anime("attack on titan")
     assert [r.title for r in results] == ["Attack on Titan"]
 
 
 def test_search_anime_empty(monkeypatch):
-    monkeypatch.setattr(api.requests, "get", lambda *a, **k: FakeResponse(data={"data": []}))
+    monkeypatch.setattr(api.requests, "request", lambda *a, **k: FakeResponse(data=anilist_reply([])))
     assert api.search_anime("zzzz") == []
 
 
 def test_no_internet(monkeypatch):
     def fail(*args, **kwargs):
         raise requests.exceptions.ConnectionError()
-    monkeypatch.setattr(api.requests, "get", fail)
+    monkeypatch.setattr(api.requests, "request", fail)
     with pytest.raises(api.APIError, match="internet"):
         api.search_anime("naruto")
 
@@ -112,31 +119,46 @@ def test_no_internet(monkeypatch):
 def test_timeout(monkeypatch):
     def slow(*args, **kwargs):
         raise requests.exceptions.Timeout()
-    monkeypatch.setattr(api.requests, "get", slow)
-    with pytest.raises(api.APIError, match="too long"):
+    monkeypatch.setattr(api.requests, "request", slow)
+    with pytest.raises(api.APIError, match="in time"):
         api.search_anime("naruto")
+
+
+def test_connect_timeout_is_reported_as_timeout(monkeypatch):
+    # A server that never answers (like Jikan going down) is a timeout, not "no internet"
+    def no_answer(*args, **kwargs):
+        raise requests.exceptions.ConnectTimeout()
+    monkeypatch.setattr(api.requests, "request", no_answer)
+    with pytest.raises(api.APIError, match="in time"):
+        api.search_anime("naruto")
+
+
+def test_current_season():
+    from datetime import date
+    assert api.current_season(date(2026, 12, 20)) == ("FALL", 2026)
+    assert api.current_season(date(2027, 1, 5)) == ("WINTER", 2027)
 
 
 @pytest.mark.parametrize("status, message", [(429, "Too many"), (500, "status 500")])
 def test_http_errors(monkeypatch, status, message):
-    monkeypatch.setattr(api.requests, "get", lambda *a, **k: FakeResponse(status_code=status))
+    monkeypatch.setattr(api.requests, "request", lambda *a, **k: FakeResponse(status_code=status))
     with pytest.raises(api.APIError, match=message):
         api.search_anime("naruto")
 
 
 def test_bad_json(monkeypatch):
-    monkeypatch.setattr(api.requests, "get", lambda *a, **k: FakeResponse(data=None))
+    monkeypatch.setattr(api.requests, "request", lambda *a, **k: FakeResponse(data=None))
     with pytest.raises(api.APIError, match="format"):
         api.search_anime("naruto")
 
 
 def test_scrape_empty_page(monkeypatch):
-    monkeypatch.setattr(api.requests, "get", lambda *a, **k: FakeResponse(text="<html></html>"))
+    monkeypatch.setattr(api.requests, "request", lambda *a, **k: FakeResponse(text="<html></html>"))
     with pytest.raises(api.APIError, match="no shows"):
         api.scrape_seasonal()
 
 
 def test_fetch_current_season(monkeypatch):
-    monkeypatch.setattr(api.requests, "get",
-                        lambda *a, **k: FakeResponse(data={"data": [FAKE_JIKAN_ITEM]}))
+    monkeypatch.setattr(api.requests, "request",
+                        lambda *a, **k: FakeResponse(data=anilist_reply([FAKE_ANILIST_ITEM])))
     assert api.fetch_current_season()[0].title == "Attack on Titan"

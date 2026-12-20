@@ -1,8 +1,10 @@
 """
 api.py - Gets show information from the web.
 
-Module 12 (data on the web): the requests library calls the Jikan API
-                             (an unofficial MyAnimeList API) and reads JSON.
+Module 12 (data on the web): the requests library calls the AniList API
+                             and reads the JSON it sends back.
+                             (The project first used the Jikan API, but Jikan
+                             stopped responding, so it was switched to AniList.)
 Module 13 (web scraping):    BeautifulSoup scrapes the MyAnimeList
                              seasonal anime page.
 
@@ -12,7 +14,7 @@ with fake data.
 """
 
 import re
-import time
+from datetime import date
 
 import requests
 from bs4 import BeautifulSoup
@@ -20,96 +22,122 @@ from bs4 import BeautifulSoup
 from models import make_anime
 from utils import clean_title, parse_duration_minutes, parse_season
 
-JIKAN_BASE = "https://api.jikan.moe/v4"
+ANILIST_URL = "https://graphql.anilist.co"
 SEASON_URL = "https://myanimelist.net/anime/season"
 TIMEOUT = 10          # seconds to wait for a reply
-JIKAN_DELAY = 0.5     # Jikan allows about 3 requests per second
+API_DELAY = 0.7       # AniList allows about 90 requests per minute
 HEADERS = {"User-Agent": "AnimeTracker student project (Python requests)"}
+
+# The fields we ask AniList for, for every show
+SHOW_FIELDS = """
+    id idMal format episodes duration averageScore season seasonYear genres
+    title { romaji english }
+    studios(isMain: true) { nodes { name } }
+"""
 
 
 class APIError(Exception):
     """Something went wrong talking to a website."""
 
 
-def _get(url, params=None):
-    """Send a GET request and turn every kind of failure into an APIError."""
+def _send(method, url, **kwargs):
+    """Send a request and turn every kind of failure into an APIError."""
     try:
-        response = requests.get(url, params=params, headers=HEADERS, timeout=TIMEOUT)
+        response = requests.request(method, url, headers=HEADERS, timeout=TIMEOUT, **kwargs)
+    except requests.exceptions.Timeout:
+        raise APIError("The website didn't answer in time. It may be down; try again later.")
     except requests.exceptions.ConnectionError:
         raise APIError("Could not connect. Check your internet connection.")
-    except requests.exceptions.Timeout:
-        raise APIError("The website took too long to answer. Try again later.")
     except requests.exceptions.RequestException as err:
         raise APIError(f"The request failed: {err}")
 
     if response.status_code == 429:
-        raise APIError("Too many requests. Wait a few seconds and try again.")
+        raise APIError("Too many requests. Wait a minute and try again.")
     if response.status_code != 200:
         raise APIError(f"The website returned an error (status {response.status_code}).")
     return response
 
 
-# ---------------------------------------------------------------- Jikan API --
+def _get(url, params=None):
+    return _send("GET", url, params=params)
+
+
+# -------------------------------------------------------------- AniList API --
+def _ask_anilist(query, variables):
+    """
+    AniList uses GraphQL: we POST a query that names the fields we want,
+    and it sends back JSON shaped like {"data": {"Page": {"media": [...]}}}.
+    """
+    response = _send("POST", ANILIST_URL, json={"query": query, "variables": variables})
+    try:
+        return response.json()["data"]["Page"]["media"]
+    except (ValueError, KeyError, TypeError):
+        raise APIError("The API sent back data in a format we didn't expect.")
+
+
 def anime_from_json(item):
-    """Turn one Jikan JSON object into a Series or Movie."""
-    title = item.get("title_english") or item.get("title") or ""
-    genres = [g["name"] for g in item.get("genres", []) if g.get("name")]
-    studios = [s["name"] for s in item.get("studios", []) if s.get("name")]
-    season = item.get("season")
+    """Turn one AniList JSON object into a Series or Movie."""
+    titles = item.get("title") or {}
+    title = titles.get("english") or titles.get("romaji") or ""
+    studios = [s["name"] for s in (item.get("studios") or {}).get("nodes", []) if s.get("name")]
+    score = item.get("averageScore")          # AniList scores are out of 100
+    season = item.get("season")               # e.g. "FALL"
     return make_anime(
-        item.get("type") or "TV",
+        item.get("format") or "TV",            # "TV", "MOVIE", "OVA", ...
         title=clean_title(title),
-        genres=genres,
+        genres=list(item.get("genres") or []),
         episodes=item.get("episodes"),
-        score=item.get("score"),
+        score=round(score / 10, 1) if score else None,   # 85 -> 8.5
         studio=studios[0] if studios else None,
         season=season.capitalize() if season else None,
-        year=item.get("year") or _year_from_aired(item),
-        minutes=parse_duration_minutes(item.get("duration")),
-        mal_id=item.get("mal_id"),
+        year=item.get("seasonYear"),
+        minutes=item.get("duration"),
+        mal_id=item.get("idMal"),
     )
 
 
-def _year_from_aired(item):
-    """Fallback: pull the year out of the 'aired' date if 'year' is missing."""
-    aired_from = (item.get("aired") or {}).get("from") or ""
-    match = re.match(r"(\d{4})", aired_from)
-    return int(match.group(1)) if match else None
-
-
 def search_anime(query, limit=5):
-    """Search Jikan for a title. Returns a list of Series/Movie objects."""
-    response = _get(f"{JIKAN_BASE}/anime",
-                    params={"q": query, "limit": limit, "sfw": "true"})
-    try:
-        data = response.json()["data"]
-    except (ValueError, KeyError):
-        raise APIError("The API sent back data in a format we didn't expect.")
+    """Search AniList for a title. Returns a list of Series/Movie objects."""
+    gql = """
+    query ($search: String, $perPage: Int) {
+      Page(perPage: $perPage) {
+        media(search: $search, type: ANIME, isAdult: false) { %s }
+      }
+    }""" % SHOW_FIELDS
+    data = _ask_anilist(gql, {"search": query, "perPage": limit})
     return [anime_from_json(item) for item in data if item.get("title")]
 
 
-def fetch_top_anime(pages=2):
-    """The top rated anime on MyAnimeList (25 per page)."""
-    results = []
-    for page in range(1, pages + 1):
-        response = _get(f"{JIKAN_BASE}/top/anime", params={"page": page})
-        try:
-            data = response.json()["data"]
-        except (ValueError, KeyError):
-            raise APIError("The API sent back data in a format we didn't expect.")
-        results.extend(anime_from_json(item) for item in data)
-        if page < pages:
-            time.sleep(JIKAN_DELAY)
-    return results
+def fetch_top_anime(count=50):
+    """The highest rated anime on AniList."""
+    gql = """
+    query ($perPage: Int) {
+      Page(perPage: $perPage) {
+        media(type: ANIME, isAdult: false, sort: SCORE_DESC) { %s }
+      }
+    }""" % SHOW_FIELDS
+    data = _ask_anilist(gql, {"perPage": count})
+    return [anime_from_json(item) for item in data]
+
+
+def current_season(today=None):
+    """Which anime season a date is in: ("WINTER", 2026) and so on."""
+    today = today or date.today()
+    seasons = ["WINTER"] * 3 + ["SPRING"] * 3 + ["SUMMER"] * 3 + ["FALL"] * 3
+    return seasons[today.month - 1], today.year
 
 
 def fetch_current_season():
-    """This season's anime from Jikan (backup if scraping is blocked)."""
-    response = _get(f"{JIKAN_BASE}/seasons/now", params={"sfw": "true"})
-    try:
-        data = response.json()["data"]
-    except (ValueError, KeyError):
-        raise APIError("The API sent back data in a format we didn't expect.")
+    """This season's anime from AniList (backup if scraping is blocked)."""
+    season, year = current_season()
+    gql = """
+    query ($season: MediaSeason, $year: Int) {
+      Page(perPage: 50) {
+        media(season: $season, seasonYear: $year, type: ANIME, isAdult: false,
+              sort: POPULARITY_DESC) { %s }
+      }
+    }""" % SHOW_FIELDS
+    data = _ask_anilist(gql, {"season": season, "year": year})
     return [anime_from_json(item) for item in data if item.get("title")]
 
 
